@@ -1,4 +1,5 @@
 import dotenv from 'dotenv'
+import dns from 'dns'
 import express from 'express'
 import mongoose from 'mongoose'
 import cors from 'cors'
@@ -28,9 +29,36 @@ app.get('/', function (req, res) {
 
 app.use('/', userRoutes);
 
+const FALLBACK_DNS_SERVERS = ['8.8.8.8', '1.1.1.1'];
+
+async function connectMongoDB() {
+  const servers = dns.getServers();
+  const isLoopbackOnly =
+    servers.length === 0 || servers.every((s) => s === '127.0.0.1' || s === '::1');
+
+  // Node's c-ares resolver can default to 127.0.0.1 on Windows, causing querySrv ECONNREFUSED.
+  if (isLoopbackOnly) {
+    dns.setServers(FALLBACK_DNS_SERVERS);
+  }
+
+  try {
+    return await mongoose.connect(process.env.MONGODB_URI);
+  } catch (err) {
+    const canFallback =
+      !isLoopbackOnly &&
+      err?.syscall === 'querySrv' &&
+      err?.code === 'ECONNREFUSED';
+    if (!canFallback) {
+      throw err;
+    }
+    dns.setServers(FALLBACK_DNS_SERVERS);
+    return await mongoose.connect(process.env.MONGODB_URI);
+  }
+}
+
 (async () => {
   try {
-    const c = await mongoose.connect(process.env.MONGODB_URI);
+    const c = await connectMongoDB();
     console.log(`Database connected to ${c.connection.host}`);
   } catch (err) {
     console.error("Error connecting to MongoDB:", err);
